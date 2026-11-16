@@ -280,10 +280,19 @@ async def _meters(
 
     Waits before its first read: startup has already taken one, and two requests a
     second apart is the burst the interval exists to avoid.
+
+    The FIRST wait carries a per-instance phase on top, because compose starts
+    every instance together and they share this interval — so without it they ask
+    in the same second for as long as they both run. Added once: a phase shifts
+    the clock, it does not change its pace.
     """
+    wait = cfg.budget.usage_poll_s + budget.phase_offset(
+        cfg.instance, cfg.budget.usage_poll_s
+    )
     while not stop.is_set():
         with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(stop.wait(), timeout=cfg.budget.usage_poll_s)
+            await asyncio.wait_for(stop.wait(), timeout=wait)
+        wait = cfg.budget.usage_poll_s
         if not stop.is_set():
             await asyncio.to_thread(budget.poll, cfg, secrets, db)
 

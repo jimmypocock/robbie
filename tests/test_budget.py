@@ -435,3 +435,58 @@ def test_neither_window_present_is_an_error_that_names_what_was_there(tmp_path, 
     assert v.allowed, "an unreadable meter warns and keeps going"
     assert "no five_hour or seven_day window" in v.detail
     assert "limits" in v.detail, "the keys that WERE there, so the next shape change is diagnosable"
+
+
+# --- the meter poll must not land in lockstep across instances -----------------
+# Measured 2026-11-16 on the live pair: both hit api.anthropic.com/api/oauth/usage
+# in the same second (21:19:55, 21:21:55, 21:23:56, 21:25:56) because compose
+# starts them together and they share one interval. ~68% came back 429 — 154
+# failures against 73 successes in five hours, EACH. `poll`'s own docstring
+# predicts it: the endpoint "rate-limits and answers 429 to a burst it would have
+# served one at a time." It is absorbed by USAGE_STALE_S, but the gate has gone
+# blind and run unguarded on five days, and the fleet is about to grow.
+
+
+def test_two_instances_do_not_poll_in_lockstep():
+    assert budget.phase_offset("", 120) != budget.phase_offset("themis", 120)
+
+
+def test_the_offset_survives_a_restart():
+    """Hardcoded, because `hash()` is salted per process: a hash-derived offset
+    would de-correlate the pair and then move on every restart, which is
+    untestable and makes a collision a coin flip rather than a fixed fact."""
+    assert budget.phase_offset("themis", 120) == pytest.approx(97.78296, abs=1e-4)
+    assert budget.phase_offset("", 120) == pytest.approx(106.72992, abs=1e-4)
+
+
+def test_the_offset_stays_inside_one_interval():
+    for name in ("", "themis", "argus", "a-fourth-reviewer"):
+        assert 0 <= budget.phase_offset(name, 120) < 120
+
+
+def test_a_zero_interval_has_no_phase():
+    assert budget.phase_offset("themis", 0) == 0
+
+
+#: every instance name this deployment runs. Argus is the default (unnamed) one.
+LIVE_INSTANCES = ("", "themis")
+
+
+#: longer than a read can possibly take, with room for clock skew between
+#: containers — the whole job of the phase is that two reads are not in flight
+#: at the same instant. It is deliberately NOT a large fraction of the interval:
+#: the phases come out of a hash, so nothing spaces arbitrary names evenly, and
+#: the fix that carries the load here is the poll RATE (see usage_poll_s), not
+#: the spacing. The live pair currently sits 22.4s apart in 300.
+MIN_PHASE_GAP_S = 5.0
+
+
+def test_no_two_live_instances_share_a_slot():
+    """A fleet property checked BY NAME, so that when a fourth reviewer is added
+    a colliding name fails here rather than in a week of 429s."""
+    interval = 300
+    phases = sorted(budget.phase_offset(n, interval) for n in LIVE_INSTANCES)
+    # pairwise, so the two sequences differ in length by one on purpose
+    gaps = [b - a for a, b in zip(phases, phases[1:], strict=False)]
+    gaps.append(interval - phases[-1] + phases[0])
+    assert min(gaps) > MIN_PHASE_GAP_S, f"instance phases too close: {phases}"

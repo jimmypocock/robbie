@@ -131,6 +131,25 @@ class _Ticker:
         return out
 
 
+def _waits_without_waiting(monkeypatch) -> list[float]:
+    """Records the timeout the loop CHOSE and then times out at once.
+
+    `_count_waits` awaits the real `wait_for`, so a test that wants to read a
+    realistic interval off the loop would spend that interval in real seconds.
+    What is under test here is which number the loop picks, not that asyncio can
+    count — and `_meters` suppresses TimeoutError, which is the normal path.
+    """
+    waited: list[float] = []
+
+    async def counted(aw, timeout):
+        waited.append(timeout)
+        aw.close()
+        raise TimeoutError
+
+    monkeypatch.setattr(asyncio, "wait_for", counted)
+    return waited
+
+
 def _count_waits(monkeypatch) -> list[float]:
     waited: list[float] = []
     real = asyncio.wait_for
@@ -208,6 +227,50 @@ async def test_the_meters_are_polled_on_a_clock_of_their_own(tmp_path, monkeypat
 
     assert len(polled) == 2
     assert waited == [0, 0], "its own interval, nothing to do with the tick's 600s"
+
+
+async def test_each_instance_joins_the_meter_clock_on_its_own_phase(tmp_path, monkeypatch):
+    """Measured 2026-11-16: compose starts the instances together, so they asked
+    the account's usage endpoint in the SAME SECOND every 120s for as long as
+    they both ran, and ~68% came back 429.
+
+    The phase rides the FIRST wait only — it shifts the clock, it must not slow
+    it. A phase added every time round would change the pace, which is what the
+    second assertion is for.
+    """
+    stop = asyncio.Event()
+
+    def poll(cfg, secrets, db) -> None:
+        if len(waited) >= 2:
+            stop.set()
+
+    monkeypatch.setattr(budget, "poll", poll)
+    waited = _waits_without_waiting(monkeypatch)
+
+    cfg = _cfg(tmp_path, instance="themis", budget=BudgetConfig(usage_poll_s=120))
+    await _meters(cfg, None, None, stop)
+
+    phase = budget.phase_offset("themis", 120)
+    assert phase > 0, "a named instance must get a phase at all"
+    assert waited[0] == 120 + phase, "the first wait carries the phase"
+    assert waited[1] == 120, "and every later one is the plain interval"
+
+
+async def test_two_instances_do_not_join_the_meter_clock_together(tmp_path, monkeypatch):
+    """The property the phase exists for, read off the loop rather than off the
+    helper: run the same loop under two instance names and the first waits differ.
+    """
+    firsts = []
+    for name in ("", "themis"):
+        stop = asyncio.Event()
+        monkeypatch.setattr(budget, "poll",
+                            lambda *a, _s=stop, **k: _s.set())
+        waited = _waits_without_waiting(monkeypatch)
+        await _meters(_cfg(tmp_path, instance=name,
+                           budget=BudgetConfig(usage_poll_s=300)), None, None, stop)
+        firsts.append(waited[0])
+    assert firsts[0] != firsts[1]
+    assert abs(firsts[0] - firsts[1]) > 5.0
 
 
 async def test_the_bug_queue_triages_then_fixes_and_survives_a_bad_pass(tmp_path, monkeypatch):

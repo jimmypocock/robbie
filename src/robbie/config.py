@@ -190,7 +190,14 @@ class BudgetConfig(_Strict):
     endpoint_reserve_pct: float = 5.0
     # how often the daemon asks a provider what has been spent. The only thing
     # that decides the request rate: every other reader takes the stored number.
-    usage_poll_s: int = 120
+    # 300, not 120, since 2026-11-16. `budget.USAGE_STALE_S` is 900, so one
+    # success per 15 min per instance is the whole requirement — 4/hour — and
+    # 120s asked 30/hour of it. Measured on the live pair that day: the account
+    # served ~29 successes/hour against ~91 attempts/hour, so two instances were
+    # spending the entire allowance to answer a question asked 11x too often,
+    # and 68% of reads came back 429. At 300s each instance still gets three
+    # chances inside one staleness window.
+    usage_poll_s: int = 300
 
 
 class SlackConfig(_Strict):

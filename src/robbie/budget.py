@@ -19,6 +19,7 @@ process, so how often they are asked cannot be left to how often they are read.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
@@ -39,6 +40,26 @@ USAGE_STALE_S = 900  # how old the poller's number may be before the gate drops 
 
 PLAN = "plan"  # the account's usage window, backend=oauth
 ENDPOINT = "endpoint"  # REVIEW_BASE_URL's own limits
+
+
+def phase_offset(instance: str, interval_s: int) -> float:
+    """How long THIS instance waits before joining the meter's clock.
+
+    Every instance polls on the same interval, and compose starts them together,
+    so without a phase they ask in the same second forever. Measured on the live
+    pair 2026-11-16: ~68% of reads came back 429 (154 failures against 73
+    successes in five hours, each), which `poll` already warns about — the
+    endpoint "answers 429 to a burst it would have served one at a time".
+
+    Derived from the instance name with sha256 rather than `hash()`, which is
+    salted per process: a salted offset would also de-correlate the pair, but it
+    would move on every restart, so a collision would be a coin flip nobody could
+    reproduce. This way the spacing is a fixed fact a test can state.
+    """
+    if interval_s <= 0:
+        return 0.0
+    digest = hashlib.sha256(instance.encode()).digest()
+    return interval_s * (int.from_bytes(digest[:8], "big") / 2**64)
 
 
 def poll(cfg: Config, secrets: Secrets, db: Db) -> None:
