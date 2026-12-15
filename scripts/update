@@ -48,16 +48,31 @@ fi
 # keep running the old image without a word. Whichever are up now stay up.
 profiles=()
 running="$(docker compose ps --services 2>/dev/null)"
-for pair in dashboard:dashboard model-proxy:proxy mcp-sentry:sentry; do
+for pair in dashboard:dashboard model-proxy:proxy mcp-sentry:sentry themis:themis; do
   grep -qx "${pair%%:*}" <<<"$running" && profiles+=(--profile "${pair##*:}")
 done
+
+# themis is a SECOND ORCHESTRATOR, not a sidecar: it owns reviewer containers
+# exactly as robbie does, so it drains with robbie rather than being killed by
+# the `up -d` below.
+orchestrators=(robbie)
+grep -qx themis <<<"$running" && orchestrators+=(themis)
 [[ ${#profiles[@]} -gt 0 ]] && echo "profiles up:${profiles[*]//--profile/}"
 
 echo
-echo "draining robbie (SIGTERM; it finishes the tick, so this can take a while)…"
-docker compose stop robbie
+echo "draining ${orchestrators[*]} (SIGTERM; each finishes its tick, so this can take a while)…"
+docker compose "${profiles[@]}" stop "${orchestrators[@]}"
 echo "building…"
 docker compose "${profiles[@]}" build
+# themis:latest is a CHILD of robbie-reviewer:latest, and compose cannot know
+# about it: a repo config's `image:` is not a service. So it is built here, and
+# necessarily after the build above -- otherwise it keeps the entrypoint.sh of
+# whatever reviewer image it was last built on, which is invisible until a
+# review reads the wrong one.
+if grep -qx themis <<<"$running"; then
+  echo "building themis:latest (child of robbie-reviewer:latest)…"
+  docker build -f Dockerfile.themis -t themis:latest .
+fi
 echo "restarting…"
 docker compose "${profiles[@]}" up -d
 
