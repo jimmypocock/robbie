@@ -90,6 +90,50 @@ services:
       reviewer-image:
         condition: service_completed_successfully
 
+  # A THIRD orchestrator, and the reason is the token rather than the persona.
+  #
+  # A fine-grained PAT has exactly ONE resource owner, and the orchestrator holds
+  # a single write token for every repo in its `repos[]`. The other two instances
+  # carry a token owned by the org whose repos they review, so a repo under a
+  # SECOND owner added to either would 404 on every github.py call site, with a
+  # message indistinguishable from a wrong path. Per-owner routing solved the READ
+  # half inside the reviewer container (GH_TOKEN_<OWNER>_REVIEWER); the
+  # orchestrator half is not written. One instance per owner needs none of it:
+  # GH_TOKEN is overridden here, and every repo this instance touches — the code
+  # and its criteria — is under that single owner.
+  #
+  # SLACK_BOT_TOKEN is deliberately NOT overridden. Argus and Themis each have
+  # their own Slack app so the two sign differently in a shared channel; this
+  # instance posts to no channel (`slack_channel` unset in olympus.yaml), so it
+  # has nothing to sign. Owner DMs for holds and failures still arrive.
+  olympus:
+    profiles: [olympus]
+    image: robbie-orchestrator:latest
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    stop_grace_period: 35m
+    env_file: .env
+    environment:
+      # the one value that must differ: a token whose resource owner is the owner
+      # of the repos below, not the org Argus and Themis review
+      GH_TOKEN: ${GH_TOKEN_OLYMPUS:?set GH_TOKEN_OLYMPUS in .env}
+      ROBBIE_CONFIG: /etc/robbie/olympus.yaml
+    networks: [robbie]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./config:/etc/robbie:ro
+      # its own database; two instances on one state dir and the second silently
+      # posts nothing, because the posted-once keys live in SQLite
+      - ${ROBBIE_STATE_OLYMPUS:-robbie-state-olympus}:${ROBBIE_STATE_OLYMPUS:-/var/lib/robbie}
+      # shared read-only with Argus and Themis: one mirror dir, three readers
+      - ${ROBBIE_MIRRORS:-/srv/robbie/repos}:${ROBBIE_MIRRORS:-/srv/robbie/repos}:ro
+      - ${ROBBIE_POLICY:-/opt/robbie/policy}:${ROBBIE_POLICY:-/opt/robbie/policy}:ro
+      - ${CLAUDE_CREDENTIALS_DIR:-/dev/null}:${CLAUDE_CREDENTIALS_DIR:-/dev/null}:ro
+    depends_on:
+      reviewer-image:
+        condition: service_completed_successfully
+
   # not a service: builds the reviewer image so `compose up` can't start the
   # orchestrator before the image its containers need exists
   reviewer-image:
@@ -281,3 +325,10 @@ networks:
 
 volumes:
   robbie-state:
+  # Fallbacks for the per-instance state mounts above. Never used on the Mac,
+  # where ROBBIE_STATE_THEMIS and ROBBIE_STATE_OLYMPUS are host paths — but an
+  # undeclared name is `invalid compose project` for the WHOLE stack the day a
+  # profile is turned on, and the message names the volume rather than the
+  # variable that is missing. Declared, the fallback is a fallback.
+  robbie-state-themis:
+  robbie-state-olympus:

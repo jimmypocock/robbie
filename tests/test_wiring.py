@@ -429,9 +429,11 @@ def test_nothing_a_pr_may_not_read_shares_the_reviewers_network():
         name for name, svc in compose["services"].items()
         if "robbie" in (svc.get("networks") or [])
     }
-    # themis joined 2026-11-12: a second orchestrator, same role and same risk
-    # as `robbie` — it polls, it serves nothing, and it needs model-proxy by name.
-    assert on_it == {"robbie", "themis", "model-proxy", "mcp-sentry"}, (
+    # themis joined 2026-11-12 and olympus 2026-12-16: orchestrators, same role
+    # and same risk as `robbie` — they poll, they serve nothing, and they need
+    # model-proxy by name. olympus is a third one because a fine-grained PAT has
+    # exactly one resource owner, not because it does anything new here.
+    assert on_it == {"robbie", "themis", "olympus", "model-proxy", "mcp-sentry"}, (
         "a service joined the reviewers' network; it must be one a PR may read"
     )
     # The list above is a list, so it can be appended to. This is the property
