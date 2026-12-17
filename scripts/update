@@ -46,17 +46,41 @@ fi
 
 # A service behind a profile is invisible to a plain `compose up -d`, so it would
 # keep running the old image without a word. Whichever are up now stay up.
-profiles=()
+#
+# Both lists below are DERIVED from docker-compose.yml. They were written out by
+# hand until a third orchestrator arrived, and the orchestrator list is the half
+# that matters: a name missing from it is not a missing profile flag, it is an
+# instance `up -d` RECREATES mid-review instead of draining -- silently, and only
+# on the updates that happen to catch a review in flight.
 running="$(docker compose ps --services 2>/dev/null)"
-for pair in dashboard:dashboard model-proxy:proxy mcp-sentry:sentry themis:themis; do
-  grep -qx "${pair%%:*}" <<<"$running" && profiles+=(--profile "${pair##*:}")
-done
 
-# themis is a SECOND ORCHESTRATOR, not a sidecar: it owns reviewer containers
-# exactly as robbie does, so it drains with robbie rather than being killed by
-# the `up -d` below.
-orchestrators=(robbie)
-grep -qx themis <<<"$running" && orchestrators+=(themis)
+profiles=()
+while IFS=: read -r svc prof; do
+  grep -qx "$svc" <<<"$running" && profiles+=(--profile "$prof")
+done < <(awk '
+  /^  [a-z][a-z0-9-]*:$/ { svc = substr($1, 1, length($1) - 1) }
+  /^    profiles: \[/    { p = $2; gsub(/[][,]/, "", p); print svc ":" p }
+' docker-compose.yml)
+
+# An orchestrator is a service that MOUNTS THE DOCKER SOCKET. That is the
+# capability to spawn sibling reviewer containers, which is the entire reason it
+# must drain before the build rather than be killed by the `up -d` below.
+# NOT the image: the dashboard runs robbie-orchestrator:latest too and owns
+# nothing, so draining by image would stop the panel and call it a reviewer.
+orchestrators=()
+while read -r svc; do
+  grep -qx "$svc" <<<"$running" && orchestrators+=("$svc")
+done < <(awk '
+  /^  [a-z][a-z0-9-]*:$/               { svc = substr($1, 1, length($1) - 1) }
+  /^      - \/var\/run\/docker\.sock:/ { print svc }
+' docker-compose.yml)
+
+# An empty list would make the `stop` below take no arguments, which stops EVERY
+# service rather than none of them.
+if [[ ${#orchestrators[@]} -eq 0 ]]; then
+  echo "no orchestrator is running; nothing to drain, nothing to restart" >&2
+  exit 1
+fi
 [[ ${#profiles[@]} -gt 0 ]] && echo "profiles up:${profiles[*]//--profile/}"
 
 echo
