@@ -54,13 +54,16 @@ fi
 # on the updates that happen to catch a review in flight.
 running="$(docker compose ps --services 2>/dev/null)"
 
-profiles=()
-while IFS=: read -r svc prof; do
-  grep -qx "$svc" <<<"$running" && profiles+=(--profile "$prof")
-done < <(awk '
+profile_map="$(awk '
   /^  [a-z][a-z0-9-]*:$/ { svc = substr($1, 1, length($1) - 1) }
   /^    profiles: \[/    { p = $2; gsub(/[][,]/, "", p); print svc ":" p }
-' docker-compose.yml)
+' docker-compose.yml)"
+
+profiles=()
+while IFS=: read -r svc prof; do
+  [[ -n "$svc" ]] || continue
+  grep -qx "$svc" <<<"$running" && profiles+=(--profile "$prof")
+done <<<"$profile_map"
 
 # An orchestrator is a service that MOUNTS THE DOCKER SOCKET. That is the
 # capability to spawn sibling reviewer containers, which is the entire reason it
@@ -68,8 +71,13 @@ done < <(awk '
 # NOT the image: the dashboard runs robbie-orchestrator:latest too and owns
 # nothing, so draining by image would stop the panel and call it a reviewer.
 orchestrators=()
+stopped=()
 while read -r svc; do
-  grep -qx "$svc" <<<"$running" && orchestrators+=("$svc")
+  if grep -qx "$svc" <<<"$running"; then
+    orchestrators+=("$svc")
+  else
+    stopped+=("$svc")
+  fi
 done < <(awk '
   /^  [a-z][a-z0-9-]*:$/               { svc = substr($1, 1, length($1) - 1) }
   /^      - \/var\/run\/docker\.sock:/ { print svc }
@@ -82,6 +90,26 @@ if [[ ${#orchestrators[@]} -eq 0 ]]; then
   exit 1
 fi
 [[ ${#profiles[@]} -gt 0 ]] && echo "profiles up:${profiles[*]//--profile/}"
+
+# "Whichever are up now stay up" is deliberate -- it is what lets a deliberately
+# stopped instance stay stopped across a roll. The cost is that an instance which
+# DIED is indistinguishable from one switched off on purpose, and this script is
+# the thing that runs often enough to notice. So it names them and starts
+# nothing: an orchestrator reviews real PRs under a token, and guessing that a
+# dead one was meant to be alive is how a roll becomes a surprise.
+if [[ ${#stopped[@]} -gt 0 ]]; then
+  echo
+  echo "! configured but NOT running: ${stopped[*]}"
+  echo "  this script leaves them alone. If one is supposed to be up:"
+  for svc in "${stopped[@]}"; do
+    prof="$(grep "^$svc:" <<<"$profile_map" | cut -d: -f2 || true)"
+    if [[ -n "$prof" ]]; then
+      echo "    docker compose --profile $prof up -d $svc"
+    else
+      echo "    docker compose up -d $svc"
+    fi
+  done
+fi
 
 echo
 echo "draining ${orchestrators[*]} (SIGTERM; each finishes its tick, so this can take a while)…"
